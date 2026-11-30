@@ -134,11 +134,29 @@ pub fn search(dir: &Path, document: Option<&Path>) -> Search {
     found
 }
 
+/// Сколько раз и с каким промежутком проверять занятую блокировку.
+const LOCK_TRIES: u32 = 5;
+const LOCK_PAUSE: Duration = Duration::from_millis(10);
+
+/// Держит ли блокировку живой сеанс. Снятую блокировку на миг держит и дочерний
+/// процесс, запущенный в это время (например, оболочка консоли): до запуска
+/// программы у него копии всех открытых файлов. Поэтому занятость проверяется
+/// несколько раз.
 fn is_locked(path: &Path) -> bool {
-    match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(file) => matches!(file.try_lock(), Err(TryLockError::WouldBlock)),
-        Err(_) => false,
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+        return false;
+    };
+    for attempt in 0..LOCK_TRIES {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if attempt + 1 < LOCK_TRIES => {
+                std::thread::sleep(LOCK_PAUSE);
+            }
+            Err(TryLockError::WouldBlock) => return true,
+            // Взяли сами: никто не держит. Снимается вместе с файлом.
+            _ => return false,
+        }
     }
+    false
 }
 
 /// Убирает то, что осталось от сеансов, прерванных во время записи копии:
@@ -494,6 +512,45 @@ mod tests {
         crash(r);
         search(dir.path(), None).orphan.unwrap().remove();
         assert!(names(dir.path()).is_empty());
+    }
+
+    /// Пока в процессе запускаются оболочки консоли, снятая блокировка изредка
+    /// выглядит занятой.
+    #[cfg(unix)]
+    #[test]
+    fn released_lock_is_free_while_shells_start() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.lock");
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..3)
+            .map(|_| {
+                let (stop, place) = (Arc::clone(&stop), dir.path().to_owned());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let console =
+                            crate::console::Console::start("/bin/true", &place, 5, 20, || {});
+                        drop(console);
+                    }
+                })
+            })
+            .collect();
+        let start = Instant::now();
+        let mut busy = 0;
+        while start.elapsed() < Duration::from_secs(2) {
+            let lock = File::create(&path).unwrap();
+            let _ = lock.try_lock();
+            drop(lock);
+            busy += usize::from(is_locked(&path));
+        }
+        stop.store(true, Ordering::SeqCst);
+        spawners.into_iter().for_each(|s| s.join().unwrap());
+        assert_eq!(busy, 0);
+        // Настоящий сеанс по-прежнему занят.
+        let lock = File::create(&path).unwrap();
+        lock.try_lock().unwrap();
+        assert!(is_locked(&path));
     }
 
     #[test]
