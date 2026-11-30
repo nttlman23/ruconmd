@@ -61,6 +61,15 @@ pub struct Pane {
     /// Документ, от которого считаются пути картинок.
     document: Option<PathBuf>,
     pictures: HashMap<u32, Picture>,
+    /// Выделение мышью: откуда и докуда, строка просмотра и колонка.
+    pick: Option<(Spot, Spot)>,
+}
+
+/// Место в просмотре: строка документа и колонка текста без поля слева.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Spot {
+    pub line: usize,
+    pub column: usize,
 }
 
 /// Картинка на пути к экрану.
@@ -172,6 +181,7 @@ impl Default for Pane {
             graphics: None,
             document: None,
             pictures: HashMap::new(),
+            pick: None,
         }
     }
 }
@@ -379,6 +389,8 @@ impl Pane {
         if self.doc.images != doc.images {
             self.pictures.clear();
         }
+        // Строки другие: прежнее выделение указывало бы не туда.
+        self.pick = None;
         self.doc = doc;
         self.shown = Some(key);
         self.code = Highlighter::default();
@@ -442,6 +454,102 @@ impl Pane {
         let Some(item) = item else { return false };
         self.selected = self.doc.order.iter().position(|(i, _)| *i == item);
         self.selected.is_some()
+    }
+
+    /// Место под ячейкой области: `x` от края области, `y` строка экрана.
+    fn spot(&self, x: usize, y: usize) -> Spot {
+        let last = self.doc.lines.len().saturating_sub(1);
+        Spot {
+            line: (self.top + y).min(last),
+            column: x.saturating_sub(MARGIN as usize),
+        }
+    }
+
+    /// Начинает выделение мышью.
+    pub fn pick_from(&mut self, x: usize, y: usize) {
+        let spot = self.spot(x, y);
+        self.pick = Some((spot, spot));
+    }
+
+    /// Продолжает выделение. За краем экрана просмотр прокручивается.
+    pub fn pick_to(&mut self, x: usize, y: isize) {
+        let Some((anchor, _)) = self.pick else { return };
+        if y < 0 {
+            self.scroll(-1);
+        } else if y as usize >= self.height {
+            self.scroll(1);
+        }
+        let y = y.clamp(0, self.height as isize - 1) as usize;
+        self.pick = Some((anchor, self.spot(x, y)));
+    }
+
+    pub fn clear_pick(&mut self) {
+        self.pick = None;
+    }
+
+    /// Начало и конец выделения по порядку. `None`: ничего не выделено.
+    fn picked(&self) -> Option<(Spot, Spot)> {
+        let (a, b) = self.pick?;
+        (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    /// Выделенные колонки видимой строки.
+    pub fn picked_columns(&self, row: usize) -> Option<Range<usize>> {
+        let (start, end) = self.picked()?;
+        let line = self.top + row;
+        if line < start.line || line > end.line {
+            return None;
+        }
+        let from = if line == start.line { start.column } else { 0 };
+        let to = if line == end.line {
+            end.column
+        } else {
+            usize::MAX
+        };
+        (from < to).then_some(from..to)
+    }
+
+    /// Текст строки, как он показан: отступы, содержимое и код.
+    fn line_text(&self, line: &Line) -> String {
+        let mut text: String = line.spans.iter().map(|s| s.text.as_str()).collect();
+        text.push_str(self.doc.code_text(line).unwrap_or_default());
+        text
+    }
+
+    /// Выделенный текст. Перенос строки на экране не становится переводом строки.
+    pub fn picked_text(&self) -> Option<String> {
+        let (start, end) = self.picked()?;
+        let mut out = String::new();
+        for number in start.line..=end.line {
+            let line = &self.doc.lines[number];
+            if number > start.line {
+                out.push_str(match line.join {
+                    Join::New => "\n",
+                    Join::Space => " ",
+                    Join::Glue => "",
+                });
+            }
+            let text = self.line_text(line);
+            let from = if number == start.line {
+                start.column
+            } else {
+                0
+            };
+            let to = if number == end.line {
+                end.column
+            } else {
+                usize::MAX
+            };
+            let row = layout::rows(&text, None, 4)[0];
+            for glyph in layout::glyphs(&text, row, 4) {
+                if glyph.column >= from && glyph.column < to {
+                    out.push_str(glyph.text);
+                }
+            }
+        }
+        // Пробелы в конце строк остаются от отступов и переносов.
+        let lines: Vec<&str> = out.split('\n').map(str::trim_end).collect();
+        Some(lines.join("\n")).filter(|t| !t.is_empty())
     }
 
     pub fn clear_selection(&mut self) {
@@ -729,6 +837,78 @@ mod tests {
         };
         let narrow = shown(2);
         assert_ne!(narrow, shown(8));
+    }
+
+    #[test]
+    fn text_is_picked_with_the_mouse() {
+        let buffer = Buffer::new("# Заголовок\n\nпервый абзац\n\n- пункт\n\n```\nкод();\n```\n");
+        let mut pane = Pane::default();
+        pane.prepare(&buffer, 40, 20, 4);
+        let shown: Vec<String> = pane.visible().iter().map(|l| pane.line_text(l)).collect();
+        let row = |text: &str| shown.iter().position(|l| l.contains(text)).unwrap();
+        let (para, item, code) = (row("первый"), row("пункт"), row("код"));
+        // Колонки считаются от поля слева.
+        pane.pick_from(1 + 7, para);
+        pane.pick_to(1 + 12, para as isize);
+        assert_eq!(pane.picked_text().as_deref(), Some("абзац"));
+        assert_eq!(pane.picked_columns(para), Some(7..12));
+        assert_eq!(pane.picked_columns(item), None);
+        // Назад и через несколько строк, вместе с кодом.
+        pane.pick_from(40, code);
+        pane.pick_to(1 + 7, para as isize);
+        let text = pane.picked_text().unwrap();
+        assert!(text.starts_with("абзац\n"), "{text:?}");
+        assert!(
+            text.contains("пункт") && text.ends_with("код();"),
+            "{text:?}"
+        );
+        assert!(!text.lines().any(|l| l.ends_with(' ')));
+        // Щелчок без протягивания ничего не выделяет.
+        pane.pick_from(5, para);
+        assert_eq!(pane.picked_text(), None);
+        pane.clear_pick();
+        assert_eq!(pane.picked_columns(para), None);
+    }
+
+    #[test]
+    fn picked_text_has_no_trailing_spaces_and_resets_with_the_text() {
+        let mut pane = Pane::default();
+        pane.reset(Some("a.txt".into()));
+        let mut buffer = Buffer::new("раз   \nдва\t \n");
+        pane.prepare(&buffer, 40, 10, 4);
+        pane.pick_from(1, 0);
+        pane.pick_to(30, 1);
+        assert_eq!(pane.picked_text().as_deref(), Some("раз\nдва"));
+        // Текст изменился: прежние места указывали бы не туда.
+        buffer.paste("новое\n", false);
+        pane.prepare(&buffer, 40, 10, 4);
+        assert_eq!(pane.picked_text(), None);
+    }
+
+    #[test]
+    fn wrapped_lines_are_joined_back() {
+        let buffer = Buffer::new(&"слово ".repeat(30));
+        let mut pane = Pane::default();
+        pane.prepare(&buffer, 20, 10, 4);
+        assert!(pane.visible().len() > 3);
+        pane.pick_from(1, 0);
+        pane.pick_to(100, 9);
+        assert_eq!(pane.picked_text().unwrap(), "слово ".repeat(30).trim_end());
+        // Протягивание за край прокручивает.
+        let mut pane = Pane::default();
+        let long: String = (0..100).map(|i| format!("абзац {i}\n\n")).collect();
+        pane.prepare(&Buffer::new(&long), 40, 10, 4);
+        pane.pick_from(1, 0);
+        pane.pick_to(5, 20);
+        pane.pick_to(5, 20);
+        assert_eq!(pane.position().0, 2);
+        assert!(
+            pane.picked_text()
+                .unwrap()
+                .starts_with("абзац 0\n\nабзац 1")
+        );
+        pane.pick_to(5, -3);
+        assert_eq!(pane.position().0, 1);
     }
 
     #[test]

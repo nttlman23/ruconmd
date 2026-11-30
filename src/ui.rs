@@ -440,6 +440,19 @@ fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
             });
         }
     }
+    // Выделенное мышью, поверх текста.
+    for row in 0..area.height as usize {
+        let Some(columns) = app.pane.picked_columns(row) else {
+            continue;
+        };
+        let y = area.y + row as u16;
+        let from = (area.x + MARGIN).saturating_add(columns.start.min(u16::MAX as usize) as u16);
+        let to = (area.x + MARGIN).saturating_add(columns.end.min(u16::MAX as usize) as u16);
+        for x in from..to.min(right) {
+            let cell = &mut buf[(x, y)];
+            cell.set_style(cell.style().patch(SELECTED));
+        }
+    }
     for place in on_screen {
         if let Some(picture) = app.pane.picture(place.image) {
             let x = place.x.min(area.width);
@@ -551,6 +564,12 @@ fn draw_console(frame: &mut Frame, app: &App, split: Split) {
                 "" => " ".to_owned(),
                 text => printable(text),
             };
+            if console
+                .picked_columns(row)
+                .is_some_and(|c| c.contains(&col))
+            {
+                style = style.patch(SELECTED);
+            }
             let wide = cell.is_wide() && col + 1 < area.width;
             buf[(x, y)].set_symbol(&text).set_style(style);
             if wide {

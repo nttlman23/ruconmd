@@ -137,6 +137,8 @@ pub struct Console {
     cols: u16,
     /// Что запущено, для заголовка.
     pub title: String,
+    /// Выделение мышью: откуда и докуда, строка и колонка экрана консоли.
+    pick: Option<((u16, u16), (u16, u16))>,
 }
 
 impl Console {
@@ -208,6 +210,7 @@ impl Console {
             rows,
             cols,
             title: wanted,
+            pick: None,
         })
     }
 
@@ -238,6 +241,7 @@ impl Console {
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
+        self.pick = None;
         // Ввод всегда возвращает к последнему выводу.
         self.screen().screen_mut().set_scrollback(0);
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -269,6 +273,44 @@ impl Console {
         let screen = parser.screen_mut();
         let back = screen.scrollback().saturating_add_signed(-delta);
         screen.set_scrollback(back);
+    }
+
+    pub fn pick_from(&mut self, row: u16, col: u16) {
+        self.pick = Some(((row, col), (row, col)));
+    }
+
+    pub fn pick_to(&mut self, row: u16, col: u16) {
+        if let Some((anchor, _)) = self.pick {
+            let row = row.min(self.rows - 1);
+            self.pick = Some((anchor, (row, col.min(self.cols))));
+        }
+    }
+
+    pub fn clear_pick(&mut self) {
+        self.pick = None;
+    }
+
+    fn picked(&self) -> Option<((u16, u16), (u16, u16))> {
+        let (a, b) = self.pick?;
+        (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    /// Выделенные колонки строки экрана консоли.
+    pub fn picked_columns(&self, row: u16) -> Option<std::ops::Range<u16>> {
+        let ((r0, c0), (r1, c1)) = self.picked()?;
+        if row < r0 || row > r1 {
+            return None;
+        }
+        let from = if row == r0 { c0 } else { 0 };
+        let to = if row == r1 { c1 } else { self.cols };
+        (from < to).then_some(from..to)
+    }
+
+    /// Выделенный текст, как его отдал бы терминал.
+    pub fn picked_text(&self) -> Option<String> {
+        let ((r0, c0), (r1, c1)) = self.picked()?;
+        let text = self.screen().screen().contents_between(r0, c0, r1, c1);
+        Some(text).filter(|t| !t.trim().is_empty())
     }
 
     pub fn kill(&mut self) {
@@ -602,6 +644,41 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_is_picked_with_the_mouse() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut console = Console::start("/bin/sh", dir.path(), 10, 40, || {}).unwrap();
+        console.write("printf 'раз два\\nтри\\n'\r".as_bytes());
+        wait(&console, "три\n");
+        let contents = console.screen().screen().contents();
+        let lines: Vec<&str> = contents.lines().collect();
+        // Перед выводом может стоять приглашение оболочки.
+        let row = lines
+            .iter()
+            .position(|l| l.ends_with("раз два") && !l.contains('\''));
+        let row = row.unwrap_or_else(|| panic!("{contents:?}")) as u16;
+        let line = lines[row as usize];
+        let col = line[..line.find("два").unwrap()].chars().count() as u16;
+        console.pick_from(row, col);
+        console.pick_to(row + 1, 3);
+        assert_eq!(console.picked_text().as_deref(), Some("два\nтри"));
+        assert_eq!(console.picked_columns(row), Some(col..40));
+        assert_eq!(console.picked_columns(row + 1), Some(0..3));
+        assert_eq!(console.picked_columns(row + 2), None);
+        // Назад так же; щелчок без протягивания ничего не выделяет.
+        console.pick_from(row + 1, 3);
+        console.pick_to(row, col);
+        assert_eq!(console.picked_text().as_deref(), Some("два\nтри"));
+        console.pick_from(row, 1);
+        assert_eq!(console.picked_text(), None);
+        // Ввод снимает выделение.
+        console.pick_from(row, 0);
+        console.pick_to(row, 3);
+        console.write(b" ");
+        assert_eq!(console.picked_text(), None);
     }
 
     #[cfg(unix)]

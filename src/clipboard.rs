@@ -3,7 +3,8 @@
 use crate::buffer::Eol;
 
 pub trait Clipboard {
-    fn set(&mut self, text: &str);
+    /// Ошибка: в системный буфер не попало, текст есть только внутри программы.
+    fn set(&mut self, text: &str) -> Result<(), String>;
     fn get(&mut self) -> Option<String>;
 }
 
@@ -12,8 +13,9 @@ pub trait Clipboard {
 pub struct Local(Option<String>);
 
 impl Clipboard for Local {
-    fn set(&mut self, text: &str) {
+    fn set(&mut self, text: &str) -> Result<(), String> {
         self.0 = Some(text.to_owned());
+        Ok(())
     }
 
     fn get(&mut self) -> Option<String> {
@@ -42,15 +44,19 @@ impl System {
 }
 
 impl Clipboard for System {
-    fn set(&mut self, text: &str) {
+    fn set(&mut self, text: &str) -> Result<(), String> {
         let unix = text.replace("\r\n", "\n");
         let native = match Eol::PLATFORM {
             Eol::Lf => unix.clone(),
             Eol::Crlf => unix.replace('\n', "\r\n"),
         };
-        let stored = self.system().is_some_and(|c| c.set_text(native).is_ok());
-        self.local_is_newer = !stored;
-        self.local.set(&unix);
+        let stored = match self.system() {
+            Some(system) => system.set_text(native).map_err(|e| e.to_string()),
+            None => Err("no system clipboard".to_owned()),
+        };
+        self.local_is_newer = stored.is_err();
+        let _ = self.local.set(&unix);
+        stored
     }
 
     fn get(&mut self) -> Option<String> {

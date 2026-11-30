@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use super::{App, TextArea};
 use crate::command::Command;
 use crate::console::{self, Console};
-use crate::key::Chord;
+use crate::key::{Chord, Key};
 
 /// Строк прокрутки консоли на один шаг колеса.
 const WHEEL_LINES: isize = 3;
@@ -83,6 +83,7 @@ impl App {
     }
 
     pub(super) fn close_console(&mut self) {
+        self.console_pick = false;
         self.console = None;
         self.console_focus = false;
         self.split_drag = None;
@@ -90,6 +91,25 @@ impl App {
 
     /// Клавиша, пока ввод в консоли. Себе оставляются только клавиши консоли.
     pub(super) fn console_key(&mut self, chord: Chord, command: Option<Command>) {
+        // Как в терминалах: Ctrl+Shift+C и Ctrl+Shift+V себе, Ctrl+C оболочке.
+        let terminal = |letter| {
+            chord.key == Key::Char(letter) && chord.mods.ctrl && chord.mods.shift && !chord.mods.alt
+        };
+        if terminal('c') {
+            let text = self.console.as_ref().and_then(Console::picked_text);
+            return match text {
+                Some(text) => self.copy_text(&text),
+                None => self.message = Some(self.lang.strings().select_first.into()),
+            };
+        }
+        if terminal('v') {
+            if let Some(text) = self.clipboard.get().filter(|t| !t.is_empty())
+                && let Some(console) = &mut self.console
+            {
+                console.paste(&text);
+            }
+            return;
+        }
         match command {
             Some(Command::Console) => self.console_focus = false,
             Some(Command::CloseConsole) => self.close_console(),
@@ -157,6 +177,26 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) if in_console => {
                 self.console_focus = true;
                 self.leave_files();
+                if let Some(console) = &mut self.console {
+                    console.pick_from(mouse.row - c.y, mouse.column - c.x);
+                }
+                self.console_pick = true;
+                true
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.console_pick => {
+                let row = mouse.row.saturating_sub(c.y);
+                let col = mouse.column.saturating_sub(c.x);
+                if let Some(console) = &mut self.console {
+                    console.pick_to(row, col);
+                }
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.console_pick => {
+                self.console_pick = false;
+                // Ctrl+C занят оболочкой: выделенное сразу в буфер обмена.
+                if let Some(text) = self.console.as_ref().and_then(Console::picked_text) {
+                    self.copy_text(&text);
+                }
                 true
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if in_console => {

@@ -137,12 +137,16 @@ pub struct App {
     bar: Option<TextArea>,
     /// Ползунок тянут мышью.
     bar_drag: bool,
+    /// Где нажали мышь в просмотре: щелчок или начало выделения.
+    view_press: Option<(u16, u16)>,
     console: Option<crate::console::Console>,
     /// Ввод идёт в консоль.
     console_focus: bool,
     split: shell::Split,
     /// Границу консоли тянут мышью; настройки до этого.
     split_drag: Option<Values>,
+    /// В консоли выделяют мышью.
+    console_pick: bool,
     waker: Option<shell::Waker>,
 }
 
@@ -256,10 +260,12 @@ impl App {
             covered: false,
             bar: None,
             bar_drag: false,
+            view_press: None,
             console: None,
             console_focus: false,
             split: shell::Split::default(),
             split_drag: None,
+            console_pick: false,
             waker: None,
         };
         app.pane.reset(app.path.clone());
@@ -478,6 +484,7 @@ impl App {
             Key::End => self.pane.scroll_to_end(),
             Key::Esc => {
                 self.pane.clear_selection();
+                self.pane.clear_pick();
                 self.search = None;
             }
             _ => {}
@@ -571,13 +578,35 @@ impl App {
                 if let Some(y) = y.filter(|y| *y < self.area.height)
                     && self.dialog.is_none()
                     && !self.help
-                    && self.pane.select_at(
-                        mouse.column.saturating_sub(self.origin) as usize,
-                        y as usize,
-                    )
                 {
-                    self.message = None;
-                    self.activate(false);
+                    let x = mouse.column.saturating_sub(self.origin) as usize;
+                    self.pane.pick_from(x, y as usize);
+                    self.view_press = Some((mouse.column, mouse.row));
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left)
+                if self.mode == Mode::View && self.view_press.is_some() =>
+            {
+                let x = mouse.column.saturating_sub(self.origin) as usize;
+                let y = mouse.row as isize - self.area.y as isize;
+                self.pane.pick_to(x, y);
+            }
+            MouseEventKind::Up(MouseButton::Left)
+                if self.mode == Mode::View && self.view_press.is_some() =>
+            {
+                let pressed = self.view_press.take();
+                // Протянули: выделенное сразу в буфер обмена, как в терминалах.
+                if let Some(text) = self.pane.picked_text() {
+                    self.copy_text(&text);
+                } else if let Some((column, row)) = pressed {
+                    // Щелчок: ссылка или чекбокс под ним.
+                    let x = column.saturating_sub(self.origin) as usize;
+                    let y = row.saturating_sub(self.area.y) as usize;
+                    self.pane.clear_pick();
+                    if self.pane.select_at(x, y) {
+                        self.message = None;
+                        self.activate(false);
+                    }
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
@@ -733,12 +762,15 @@ impl App {
             }
             Command::Copy if self.mode == Mode::Edit => {
                 let text = self.buffer.slice(self.copy_range());
-                self.clipboard.set(&text);
-                self.message = Some(s.copied.into());
+                self.copy_text(&text);
             }
+            Command::Copy => match self.pane.picked_text() {
+                Some(text) => self.copy_text(&text),
+                None => self.message = Some(s.select_first.into()),
+            },
             Command::Cut => {
                 let range = self.copy_range();
-                self.clipboard.set(&self.buffer.slice(range.clone()));
+                self.copy_text(&self.buffer.slice(range.clone()));
                 self.buffer.delete_range(range);
                 self.edited();
             }
@@ -773,9 +805,18 @@ impl App {
             Command::OpenItem => self.activate(false),
             Command::ToggleCheckbox => self.activate(true),
             Command::Back => self.go_back(),
-            // В просмотре копировать и выделять нечего.
-            Command::Copy | Command::SelectAll => {}
+            // В просмотре выделяют мышью.
+            Command::SelectAll => {}
         }
+    }
+
+    /// Кладёт текст в буфер обмена и говорит, дошёл ли он до системного.
+    pub(super) fn copy_text(&mut self, text: &str) {
+        let s = self.lang.strings();
+        self.message = Some(match self.clipboard.set(text) {
+            Ok(()) => s.copied.to_owned(),
+            Err(e) => format!("{}: {e}", s.copied_local),
+        });
     }
 
     /// Выделение, а без него вся строка вместе с переводом.
@@ -1138,6 +1179,11 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         }));
         draw(app);
+    }
+
+    fn click(app: &mut App, column: u16, row: u16) {
+        mouse(app, DOWN, column, row);
+        mouse(app, UP, column, row);
     }
 
     fn menu_title(app: &App) -> &str {
@@ -1937,6 +1983,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn console_output_is_copied_with_the_mouse() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = with_console(dir.path());
+        press(&mut app, "f7");
+        app.handle(Input::Paste {
+            text: "echo вы''вод\n".into(),
+            continued: false,
+        });
+        console_shows(&mut app, "вывод");
+        let contents = app.console().unwrap().screen().screen().contents();
+        let row = contents.lines().position(|l| l.ends_with("вывод")).unwrap() as u16;
+        let line = contents.lines().nth(row as usize).unwrap();
+        let col = line[..line.find("вывод").unwrap()].chars().count() as u16;
+        // Консоль начинается с колонки 0 и строки 12.
+        mouse(&mut app, DOWN, col, 12 + row);
+        mouse(&mut app, DRAG, col + 5, 12 + row);
+        mouse(&mut app, UP, col + 5, 12 + row);
+        assert_eq!(app.message.as_deref(), Some("Copied"));
+        assert_eq!(app.clipboard.get().as_deref(), Some("вывод"));
+        // Ctrl+Shift+C копирует выделенное, Ctrl+Shift+V вставляет в консоль, а
+        // Ctrl+C уходит оболочке.
+        app.clipboard.set("иное").unwrap();
+        press(&mut app, "ctrl+shift+c");
+        assert_eq!(app.clipboard.get().as_deref(), Some("вывод"));
+        app.clipboard.set("echo встав''лено").unwrap();
+        press(&mut app, "ctrl+shift+v enter");
+        console_shows(&mut app, "вставлено");
+        press(&mut app, "ctrl+c");
+        assert_eq!(app.clipboard.get().as_deref(), Some("echo встав''лено"));
+        // Щелчок без протягивания ничего не копирует.
+        app.clipboard.set("прежнее").unwrap();
+        mouse(&mut app, DOWN, 2, 12);
+        mouse(&mut app, UP, 2, 12);
+        assert_eq!(app.clipboard.get().as_deref(), Some("прежнее"));
+        assert!(app.console_focused());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn exit_closes_the_console() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = with_console(dir.path());
@@ -2016,13 +2101,92 @@ mod tests {
         assert!(app.message.is_some() && !app.console_focused());
     }
 
+    /// Буфер обмена, который не может писать в системный.
+    #[derive(Default)]
+    struct Broken;
+
+    impl Clipboard for Broken {
+        fn set(&mut self, _: &str) -> Result<(), String> {
+            Err("busy".into())
+        }
+
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn preview_text_is_picked_and_copied() {
+        let mut app = with_text("# Заголовок\n\nпервый абзац\n\n[ссылка](https://a.ru) после\n");
+        press(&mut app, "f5");
+        // Строки: заголовок, черта, пусто, абзац, пусто, ссылка.
+        mouse(&mut app, DOWN, 1 + 7, 1 + 3);
+        mouse(&mut app, DRAG, 1 + 12, 1 + 3);
+        mouse(&mut app, UP, 1 + 12, 1 + 3);
+        assert_eq!(app.message.as_deref(), Some("Copied"));
+        assert_eq!(app.clipboard.get().as_deref(), Some("абзац"));
+        // Ctrl+C копирует то же; Esc снимает выделение.
+        app.clipboard.set("другое").unwrap();
+        press(&mut app, "ctrl+c");
+        assert_eq!(app.clipboard.get().as_deref(), Some("абзац"));
+        press(&mut app, "esc ctrl+c");
+        assert_eq!(
+            app.message.as_deref(),
+            Some(Lang::En.strings().select_first)
+        );
+        // Выделение, начатое на ссылке, её не открывает.
+        let before = URLS.with_borrow(Vec::len);
+        mouse(&mut app, DOWN, 1, 1 + 5);
+        mouse(&mut app, DRAG, 1 + 16, 1 + 5);
+        mouse(&mut app, UP, 1 + 16, 1 + 5);
+        assert_eq!(URLS.with_borrow(Vec::len), before);
+        assert_eq!(app.clipboard.get().as_deref(), Some("ссылка после"));
+        // Щелчок по ссылке открывает её.
+        click(&mut app, 2, 1 + 5);
+        assert_eq!(URLS.with_borrow(Vec::len), before + 1);
+    }
+
+    #[test]
+    fn terminal_style_copy_and_paste_keys_work_in_the_editor() {
+        let mut app = with_text("раз\nдва\n");
+        press(&mut app, "ctrl+shift+c");
+        assert_eq!(app.clipboard.get().as_deref(), Some("раз\n"));
+        press(&mut app, "down ctrl+shift+v");
+        assert_eq!(app.buffer.text(), "раз\nраз\nдва\n");
+        // В русской раскладке так же.
+        let mods = crate::key::Mods {
+            ctrl: true,
+            shift: true,
+            ..crate::key::Mods::NONE
+        };
+        app.handle(Input::Key(Chord::shortcut('М', mods)));
+        assert_eq!(app.buffer.text(), "раз\nраз\nраз\nдва\n");
+    }
+
+    #[test]
+    fn failed_system_clipboard_is_reported() {
+        let mut app = with_text("строка\n");
+        app.clipboard = Box::<Broken>::default();
+        press(&mut app, "ctrl+c");
+        let message = app.message.as_deref().unwrap();
+        assert!(message.starts_with("Copied inside the program only") && message.ends_with("busy"));
+    }
+
     #[test]
     fn mouse_toggles_a_checkbox_in_preview() {
         let mut app = with_text("текст\n\n- [ ] дело\n");
         press(&mut app, "f5");
-        mouse(&mut app, DOWN, 10, 1);
+        click(&mut app, 10, 1);
         assert!(!app.is_modified());
+        // Срабатывает щелчок, а не нажатие: с нажатия может начаться выделение.
         mouse(&mut app, DOWN, 1, 3);
+        assert!(!app.is_modified());
+        mouse(&mut app, UP, 1, 3);
+        assert_eq!(app.buffer.text(), "текст\n\n- [x] дело\n");
+        // Протянули с чекбокса: это выделение, чекбокс тот же.
+        mouse(&mut app, DOWN, 1, 3);
+        mouse(&mut app, DRAG, 8, 3);
+        mouse(&mut app, UP, 8, 3);
         assert_eq!(app.buffer.text(), "текст\n\n- [x] дело\n");
     }
 
@@ -2623,9 +2787,9 @@ mod tests {
         let mut app = with_text("- [ ] дело\n");
         press(&mut app, "f5");
         app.prepare_files(None, 20, false);
-        mouse(&mut app, DOWN, 1, 1);
+        click(&mut app, 1, 1);
         assert!(!app.is_modified());
-        mouse(&mut app, DOWN, 21, 1);
+        click(&mut app, 21, 1);
         assert_eq!(app.buffer.text(), "- [x] дело\n");
     }
 
