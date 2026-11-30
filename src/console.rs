@@ -76,9 +76,59 @@ fn size(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
     )
 }
 
+/// Куда пишется ввод оболочки. Ответы на запросы пишет и читающий поток.
+type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+
+/// Запросы, на которые программа в консоли ждёт ответа терминала. ConPTY в Windows
+/// при запуске спрашивает положение курсора и до ответа ничего не выводит.
+const CURSOR: &[u8] = b"\x1b[6n";
+const STATUS: &[u8] = b"\x1b[5n";
+const ATTRIBUTES: [&[u8]; 2] = [b"\x1b[c", b"\x1b[0c"];
+/// Длина самого длинного запроса без последнего байта: столько хвоста хранится
+/// между порциями вывода.
+const TAIL: usize = 3;
+
+/// Находит запросы в выводе и готовит ответы. Запрос может прийти по частям.
+#[derive(Default)]
+struct Replies {
+    tail: Vec<u8>,
+}
+
+impl Replies {
+    /// `cursor`: строка и столбец курсора после этой порции, с нуля.
+    fn answer(&mut self, chunk: &[u8], cursor: (u16, u16)) -> Vec<u8> {
+        let mut seen = std::mem::take(&mut self.tail);
+        let old = seen.len();
+        seen.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < seen.len() {
+            let rest = &seen[at..];
+            let found = |query: &[u8]| rest.starts_with(query) && at + query.len() > old;
+            if found(CURSOR) {
+                let (row, col) = cursor;
+                out.extend(format!("\x1b[{};{}R", row + 1, col + 1).into_bytes());
+                at += CURSOR.len();
+            } else if found(STATUS) {
+                out.extend_from_slice(b"\x1b[0n");
+                at += STATUS.len();
+            } else if let Some(query) = ATTRIBUTES.iter().find(|q| found(q)) {
+                // Как xterm: VT100 с расширенным набором.
+                out.extend_from_slice(b"\x1b[?1;2c");
+                at += query.len();
+            } else {
+                at += 1;
+            }
+        }
+        let keep = seen.len().saturating_sub(TAIL);
+        self.tail = seen[keep..].to_vec();
+        out
+    }
+}
+
 pub struct Console {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Writer,
     child: Box<dyn Child + Send + Sync>,
     parser: Arc<Mutex<vt100::Parser>>,
     /// Читающий поток ещё получает вывод.
@@ -119,19 +169,29 @@ impl Console {
         let child = pair.slave.spawn_command(command).map_err(failed)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(failed)?;
-        let writer = pair.master.take_writer().map_err(failed)?;
+        let writer: Writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(failed)?));
         let (r, c) = size(rows, cols);
         let parser = Arc::new(Mutex::new(vt100::Parser::new(r, c, SCROLLBACK)));
         let reading = Arc::new(AtomicBool::new(true));
         let (shared, alive) = (Arc::clone(&parser), Arc::clone(&reading));
+        let answers = Arc::clone(&writer);
         std::thread::spawn(move || {
             let mut chunk = [0; 16 * 1024];
+            let mut replies = Replies::default();
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let mut parser = shared.lock().unwrap_or_else(PoisonError::into_inner);
                         parser.process(&chunk[..n]);
+                        let cursor = parser.screen().cursor_position();
+                        drop(parser);
+                        let reply = replies.answer(&chunk[..n], cursor);
+                        if !reply.is_empty() {
+                            let mut writer = answers.lock().unwrap_or_else(PoisonError::into_inner);
+                            let _ = writer.write_all(&reply);
+                            let _ = writer.flush();
+                        }
                     }
                 }
                 wake();
@@ -180,8 +240,9 @@ impl Console {
     pub fn write(&mut self, bytes: &[u8]) {
         // Ввод всегда возвращает к последнему выводу.
         self.screen().screen_mut().set_scrollback(0);
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writer.write_all(bytes);
+        let _ = writer.flush();
     }
 
     pub fn key(&mut self, chord: Chord) {
@@ -372,6 +433,84 @@ mod tests {
         );
         assert_eq!(encode(russian, false).unwrap(), b"\x03");
         assert_eq!(encode(Chord::plain(Key::F(13)), false), None);
+    }
+
+    #[test]
+    fn terminal_queries_are_answered() {
+        let mut r = Replies::default();
+        assert_eq!(r.answer(b"\x1b[6n", (0, 0)), b"\x1b[1;1R");
+        assert_eq!(r.answer(b"text\x1b[5n more", (2, 7)), b"\x1b[0n");
+        assert_eq!(r.answer(b"\x1b[c\x1b[0c", (0, 0)), b"\x1b[?1;2c\x1b[?1;2c");
+        // Запрос, разрезанный между порциями, находится один раз.
+        let mut r = Replies::default();
+        assert!(r.answer(b"abc\x1b[", (0, 0)).is_empty());
+        assert_eq!(r.answer(b"6n", (4, 9)), b"\x1b[5;10R");
+        assert!(r.answer(b"x", (0, 0)).is_empty());
+        let mut r = Replies::default();
+        assert!(r.answer(b"\x1b", (0, 0)).is_empty());
+        assert!(r.answer(b"[", (0, 0)).is_empty());
+        assert_eq!(r.answer(b"6n\x1b[6n", (0, 0)), b"\x1b[1;1R\x1b[1;1R");
+        // Похожее, но не запрос.
+        let mut r = Replies::default();
+        for chunk in [&b"\x1b[6"[..], b"m", b"\x1b[16n", b"\x1b[cc", b"[6n"] {
+            let got = r.answer(chunk, (0, 0));
+            assert!(chunk == b"\x1b[cc" || got.is_empty(), "{chunk:?}: {got:?}");
+        }
+    }
+
+    /// Программа, которая молчит, пока терминал не ответит, где курсор.
+    #[cfg(unix)]
+    #[test]
+    fn program_waiting_for_the_cursor_gets_an_answer() {
+        if !Path::new("/bin/bash").is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut console = Console::start("/bin/sh", dir.path(), 10, 40, || {}).unwrap();
+        // В команде `}конец`, в выводе номер столбца: ждём именно ответа.
+        let ask = r"/bin/bash -c 'IFS= read -rsd R -p $'\''\e[6n'\'' pos; echo ${pos#*[}конец'";
+        console.write(format!("{ask}\r").as_bytes());
+        // Ответ: строка и столбец, два числа через точку с запятой.
+        let answered = |line: &str| {
+            line.split_once("конец").is_some_and(|(before, _)| {
+                let numbers = before.rsplit(' ').next().unwrap_or_default();
+                let parts: Vec<_> = numbers.split(';').collect();
+                parts.len() == 2 && parts.iter().all(|p| p.parse::<u16>().is_ok())
+            })
+        };
+        let start = Instant::now();
+        while !console.screen().screen().contents().lines().any(answered) {
+            let shown = console.screen().screen().contents();
+            assert!(start.elapsed() < Duration::from_secs(20), "{shown}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// В Windows консоль работает через ConPTY.
+    #[cfg(windows)]
+    #[test]
+    fn windows_shells_show_output() {
+        let dir = tempfile::tempdir().unwrap();
+        for (shell, command, expected) in [
+            ("cmd.exe", "echo %COMSPEC%", "cmd.exe"),
+            ("powershell.exe -NoProfile", "'abc' + 'def'", "abcdef"),
+        ] {
+            let mut console = Console::start(shell, dir.path(), 20, 80, || {}).unwrap();
+            console.write(format!("{command}\r").as_bytes());
+            let start = std::time::Instant::now();
+            loop {
+                let shown = console.screen().screen().contents();
+                if shown.to_lowercase().contains(expected) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(60),
+                    "{shell}: {shown:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            console.write(b"exit\r");
+        }
     }
 
     #[test]
