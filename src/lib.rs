@@ -24,6 +24,7 @@ pub mod keymap;
 pub mod layout;
 pub mod links;
 pub mod mdline;
+pub mod mermaid;
 pub mod pane;
 pub mod preview;
 pub mod recovery;

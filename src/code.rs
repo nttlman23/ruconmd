@@ -64,15 +64,31 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
 /// Роли участков строки: начало участка в байтах и роль до следующего.
 type LineTones = Vec<(usize, Tone)>;
 
+/// Чем подсвечивается блок.
+enum Engine {
+    Syntect(ParseState, ScopeStack),
+    /// Своя подсветка, без состояния между строками.
+    Mermaid,
+}
+
 struct Progress {
     /// `None`: язык неизвестен или разбор остановлен.
-    state: Option<(ParseState, ScopeStack)>,
+    state: Option<Engine>,
     lines: Vec<LineTones>,
+}
+
+fn is_mermaid(lang: &str) -> bool {
+    matches!(lang.to_lowercase().as_str(), "mermaid" | "mmd")
 }
 
 impl Progress {
     fn new(block: &CodeBlock) -> Self {
-        let state = find_syntax(&block.lang).map(|s| (ParseState::new(s), ScopeStack::new()));
+        let state = if is_mermaid(&block.lang) {
+            Some(Engine::Mermaid)
+        } else {
+            let syntax = find_syntax(&block.lang);
+            syntax.map(|s| Engine::Syntect(ParseState::new(s), ScopeStack::new()))
+        };
         Self {
             state,
             lines: Vec::new(),
@@ -80,13 +96,18 @@ impl Progress {
     }
 
     fn parse_next(&mut self, text: &str) {
-        let Some((state, stack)) = &mut self.state else {
-            return;
-        };
         if text.len() > MAX_LINE {
             self.state = None;
             return;
         }
+        let (state, stack) = match &mut self.state {
+            None => return,
+            Some(Engine::Mermaid) => {
+                self.lines.push(crate::mermaid::tones(text));
+                return;
+            }
+            Some(Engine::Syntect(state, stack)) => (state, stack),
+        };
         let all = syntaxes();
         let Ok(ops) = state.parse_line(&format!("{text}\n"), &all.set) else {
             self.state = None;
@@ -214,10 +235,23 @@ mod tests {
 
     #[test]
     fn unknown_language_and_long_lines_are_plain() {
-        assert_eq!(tones("mermaid", "graph TD", 0, &["graph"]), [Tone::Text]);
+        assert_eq!(tones("нет-такого", "graph TD", 0, &["graph"]), [Tone::Text]);
         let long = format!("let a = 1;\n{}\nlet b = 2;", "x".repeat(MAX_LINE + 1));
         assert_eq!(tones("rust", &long, 2, &["let"]), [Tone::Text]);
         assert_eq!(tones("rust", &long, 0, &["let"]), [Tone::Keyword]);
+    }
+
+    #[test]
+    fn mermaid_is_colored_by_its_own_rules() {
+        let code = "graph TD\n  A[Начало] --> B\n  %% заметка";
+        for lang in ["mermaid", "Mermaid", "mmd"] {
+            assert_eq!(tones(lang, code, 0, &["graph"]), [Tone::Keyword], "{lang}");
+            let got = tones(lang, code, 1, &["Начало", "-->", "B"]);
+            assert_eq!(got, [Tone::String, Tone::Function, Tone::Text]);
+            assert_eq!(tones(lang, code, 2, &["заметка"]), [Tone::Comment]);
+        }
+        let long = format!("graph TD\n{}\n  A --> B", "x".repeat(MAX_LINE + 1));
+        assert_eq!(tones("mermaid", &long, 2, &["-->"]), [Tone::Text]);
     }
 
     #[test]
