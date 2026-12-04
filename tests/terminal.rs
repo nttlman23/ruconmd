@@ -633,6 +633,18 @@ fn line_numbers_are_toggled_and_remembered() {
 }
 
 #[test]
+fn without_arguments_the_current_directory_is_shown() {
+    let home = Home::new();
+    home.write("заметка.md", "текст\n");
+    let mut s = home.start(&[]);
+    s.wait_for("ФАЙЛЫ");
+    s.wait_for("заметка.md");
+    s.send(ENTER);
+    s.wait_for("1 текст");
+    s.quit();
+}
+
+#[test]
 fn config_changes_keys_theme_and_saving() {
     let home = Home::new();
     home.config(

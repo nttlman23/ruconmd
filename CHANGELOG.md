@@ -1,5 +1,11 @@
 # Изменения
 
+## Не выпущено
+
+- Без аргументов программа открывает текущий каталог в панели файлов.
+- 16 новых тем со своим фоном по мотивам известных редакторов: тёмные `vscode-dark`, `one-dark`, `dracula`, `monokai`, `solarized-dark`, `gruvbox-dark`, `nord`, `github-dark`, `catppuccin-mocha`, `tokyo-night`; светлые `vscode-light`, `one-light`, `solarized-light`, `gruvbox-light`, `github-light`, `catppuccin-latte`. Выбор в F9.
+- Консоль берёт цвета по умолчанию у темы, а не у терминала.
+
 ## 0.1.1
 
 **Добавлено:**

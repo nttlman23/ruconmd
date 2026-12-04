@@ -23,7 +23,7 @@ use crate::{code, config, diag, graphics, links, ui, update};
 #[derive(Debug, Parser)]
 #[command(version, about)]
 pub struct Args {
-    /// File or directory to open
+    /// File or directory to open (default: the current directory)
     pub file: Option<PathBuf>,
     /// Start in preview mode
     #[arg(long)]
@@ -64,8 +64,10 @@ pub fn run() -> io::Result<()> {
         return diag::run(lang, &config.keymap);
     }
 
+    // Без файла открывается текущий каталог.
     let (path, dir) = match args.file {
         Some(path) if path.is_dir() => (None, Some(path)),
+        None => (None, Some(PathBuf::from("."))),
         path => (path, None),
     };
     let options = Options {

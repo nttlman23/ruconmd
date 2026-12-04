@@ -498,11 +498,13 @@ fn split_console(app: &App, body: Rect) -> (Rect, Option<Split>) {
     (top, Some(split))
 }
 
-fn console_color(color: vt100::Color) -> Color {
+/// Цвет консоли. Цвет по умолчанию берётся у темы, а не у терминала: иначе у
+/// темы со своим фоном консоль была бы другого цвета.
+fn console_color(color: vt100::Color) -> Option<Color> {
     match color {
-        vt100::Color::Default => Color::Reset,
-        vt100::Color::Idx(n) => Color::Indexed(n),
-        vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+        vt100::Color::Default => None,
+        vt100::Color::Idx(n) => Some(Color::Indexed(n)),
+        vt100::Color::Rgb(r, g, b) => Some(Color::Rgb(r, g, b)),
     }
 }
 
@@ -546,9 +548,13 @@ fn draw_console(frame: &mut Frame, app: &App, split: Split) {
                 col += 1;
                 continue;
             };
-            let mut style = base
-                .fg(console_color(cell.fgcolor()))
-                .bg(console_color(cell.bgcolor()));
+            let mut style = base;
+            if let Some(color) = console_color(cell.fgcolor()) {
+                style = style.fg(color);
+            }
+            if let Some(color) = console_color(cell.bgcolor()) {
+                style = style.bg(color);
+            }
             for (on, modifier) in [
                 (cell.bold(), Modifier::BOLD),
                 (cell.italic(), Modifier::ITALIC),
@@ -982,6 +988,16 @@ mod tests {
         assert_eq!(printable("a\x1b[31m\u{202e}\tb"), "a\u{fffd}[31m\u{fffd} b");
         let mut app = app("a\x1b[31mb");
         assert!(screen(&mut app, 40, 4).iter().all(|r| !r.contains('\x1b')));
+    }
+
+    #[test]
+    fn console_default_colors_come_from_the_theme() {
+        assert_eq!(console_color(vt100::Color::Default), None);
+        assert_eq!(console_color(vt100::Color::Idx(3)), Some(Color::Indexed(3)));
+        assert_eq!(
+            console_color(vt100::Color::Rgb(1, 2, 3)),
+            Some(Color::Rgb(1, 2, 3))
+        );
     }
 
     #[test]

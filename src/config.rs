@@ -58,7 +58,10 @@ impl Default for Config {
             lang: None,
             theme: Theme::DARK,
             theme_name: "dark".into(),
-            themes: vec![("dark".into(), Theme::DARK), ("light".into(), Theme::LIGHT)],
+            themes: Theme::BUILT_IN
+                .iter()
+                .map(|(name, theme)| ((*name).to_owned(), theme.clone()))
+                .collect(),
             editor: Settings::default(),
             preview_width: 100,
             images: Wanted::Auto,
@@ -372,7 +375,7 @@ impl Reader {
                     let (theme, warnings) = custom_theme(name, table);
                     self.warnings.extend(warnings);
                     // Имена встроенных тем заняты.
-                    if !matches!(name.as_str(), "dark" | "light") {
+                    if Theme::named(name).is_none() {
                         self.config.themes.push((name.clone(), theme));
                     }
                 }
@@ -391,8 +394,8 @@ fn custom_theme(name: &str, table: &Table) -> (Theme, Vec<Warning>) {
         });
     };
     let mut theme = match table.get("base").map(Value::as_str) {
-        None | Some(Some("dark")) => Theme::DARK,
-        Some(Some("light")) => Theme::LIGHT,
+        None => Theme::DARK,
+        Some(Some(base)) if Theme::named(base).is_some() => Theme::named(base).expect("checked"),
         Some(_) => {
             warn("base", Problem::BadValue);
             Theme::DARK
@@ -591,6 +594,20 @@ mod tests {
         want.set("heading", parse_color("#7aa2f7").unwrap());
         want.set("link", ratatui::style::Color::Indexed(33));
         assert_eq!(c.theme, want);
+
+        // Основой может быть любая встроенная тема, их имена заняты.
+        let text =
+            "theme = \"x\"\n[themes.x]\nbase = \"nord\"\n[themes.dracula]\nbase = \"light\"\n";
+        let (c, warnings) = parse(text);
+        assert_eq!(warnings, []);
+        assert_eq!(c.theme, Theme::named("nord").unwrap());
+        let dracula = c.themes.iter().filter(|(n, _)| n == "dracula").count();
+        assert_eq!(dracula, 1, "a built-in name is not taken over");
+        for (name, theme) in Theme::BUILT_IN {
+            let (c, warnings) = parse(&format!("theme = \"{name}\"\n"));
+            assert_eq!((warnings, &c.theme), (Vec::new(), theme), "{name}");
+            assert_eq!(c.theme_name, *name);
+        }
 
         let got =
             problems("theme = \"no\"\n[themes.x]\nbase = \"b\"\nzzz = \"red\"\nlink = \"?\"\n");

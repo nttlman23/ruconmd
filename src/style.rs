@@ -152,6 +152,371 @@ impl Theme {
         background: rgb(0xffffff),
     };
 
+    /// Встроенные темы: имя в конфиге и цвета. Первые две были с самого начала,
+    /// остальные повторяют известные схемы редакторов, каждая со своим фоном.
+    pub const BUILT_IN: &[(&str, Theme)] = &[
+        ("dark", Theme::DARK),
+        ("light", Theme::LIGHT),
+        (
+            "vscode-dark",
+            Theme {
+                tones: [
+                    rgb(0xd4d4d4),
+                    rgb(0x8b8b8b),
+                    rgb(0x569cd6),
+                    rgb(0x6796e6),
+                    rgb(0x6a9955),
+                    rgb(0x3794ff),
+                    rgb(0x808080),
+                    rgb(0xce9178),
+                    rgb(0x569cd6),
+                    rgb(0xce9178),
+                    rgb(0x6a9955),
+                    rgb(0xb5cea8),
+                    rgb(0xdcdcaa),
+                    rgb(0x4ec9b0),
+                ],
+                background: rgb(0x1f1f1f),
+            },
+        ),
+        (
+            "one-dark",
+            Theme {
+                tones: [
+                    rgb(0xabb2bf),
+                    rgb(0x7f848e),
+                    rgb(0xe06c75),
+                    rgb(0xc678dd),
+                    rgb(0x98c379),
+                    rgb(0x61afef),
+                    rgb(0xe06c75),
+                    rgb(0x98c379),
+                    rgb(0xc678dd),
+                    rgb(0x98c379),
+                    rgb(0x7f848e),
+                    rgb(0xd19a66),
+                    rgb(0x61afef),
+                    rgb(0xe5c07b),
+                ],
+                background: rgb(0x282c34),
+            },
+        ),
+        (
+            "dracula",
+            Theme {
+                tones: [
+                    rgb(0xf8f8f2),
+                    rgb(0x7b88c2),
+                    rgb(0xbd93f9),
+                    rgb(0xff79c6),
+                    rgb(0xf1fa8c),
+                    rgb(0x8be9fd),
+                    rgb(0xff79c6),
+                    rgb(0x50fa7b),
+                    rgb(0xff79c6),
+                    rgb(0xf1fa8c),
+                    rgb(0x7b88c2),
+                    rgb(0xbd93f9),
+                    rgb(0x50fa7b),
+                    rgb(0x8be9fd),
+                ],
+                background: rgb(0x282a36),
+            },
+        ),
+        (
+            "monokai",
+            Theme {
+                tones: [
+                    rgb(0xf8f8f2),
+                    rgb(0x908b73),
+                    rgb(0xa6e22e),
+                    rgb(0xf92672),
+                    rgb(0xe6db74),
+                    rgb(0x66d9ef),
+                    rgb(0xf92672),
+                    rgb(0xe6db74),
+                    rgb(0xf92672),
+                    rgb(0xe6db74),
+                    rgb(0x908b73),
+                    rgb(0xae81ff),
+                    rgb(0xa6e22e),
+                    rgb(0x66d9ef),
+                ],
+                background: rgb(0x272822),
+            },
+        ),
+        (
+            "solarized-dark",
+            Theme {
+                tones: [
+                    rgb(0x93a1a1),
+                    rgb(0x6c8a94),
+                    rgb(0x268bd2),
+                    rgb(0xd33682),
+                    rgb(0x2aa198),
+                    rgb(0x268bd2),
+                    rgb(0xcb4b16),
+                    rgb(0x2aa198),
+                    rgb(0x859900),
+                    rgb(0x2aa198),
+                    rgb(0x6c8a94),
+                    rgb(0xd33682),
+                    rgb(0x268bd2),
+                    rgb(0xb58900),
+                ],
+                background: rgb(0x002b36),
+            },
+        ),
+        (
+            "gruvbox-dark",
+            Theme {
+                tones: [
+                    rgb(0xebdbb2),
+                    rgb(0xa89984),
+                    rgb(0xfabd2f),
+                    rgb(0xfe8019),
+                    rgb(0x8ec07c),
+                    rgb(0x83a598),
+                    rgb(0xfe8019),
+                    rgb(0xb8bb26),
+                    rgb(0xfb4934),
+                    rgb(0xb8bb26),
+                    rgb(0xa89984),
+                    rgb(0xd3869b),
+                    rgb(0x8ec07c),
+                    rgb(0xfabd2f),
+                ],
+                background: rgb(0x282828),
+            },
+        ),
+        (
+            "nord",
+            Theme {
+                tones: [
+                    rgb(0xd8dee9),
+                    rgb(0x7b88a1),
+                    rgb(0x88c0d0),
+                    rgb(0x81a1c1),
+                    rgb(0xa3be8c),
+                    rgb(0x88c0d0),
+                    rgb(0x81a1c1),
+                    rgb(0xa3be8c),
+                    rgb(0x81a1c1),
+                    rgb(0xa3be8c),
+                    rgb(0x7b88a1),
+                    rgb(0xb48ead),
+                    rgb(0x88c0d0),
+                    rgb(0x8fbcbb),
+                ],
+                background: rgb(0x2e3440),
+            },
+        ),
+        (
+            "github-dark",
+            Theme {
+                tones: [
+                    rgb(0xc9d1d9),
+                    rgb(0x8b949e),
+                    rgb(0x58a6ff),
+                    rgb(0xff7b72),
+                    rgb(0x8b949e),
+                    rgb(0x58a6ff),
+                    rgb(0x7ee787),
+                    rgb(0xa5d6ff),
+                    rgb(0xff7b72),
+                    rgb(0xa5d6ff),
+                    rgb(0x8b949e),
+                    rgb(0x79c0ff),
+                    rgb(0xd2a8ff),
+                    rgb(0xffa657),
+                ],
+                background: rgb(0x0d1117),
+            },
+        ),
+        (
+            "catppuccin-mocha",
+            Theme {
+                tones: [
+                    rgb(0xcdd6f4),
+                    rgb(0x7f849c),
+                    rgb(0x89b4fa),
+                    rgb(0xf38ba8),
+                    rgb(0xa6adc8),
+                    rgb(0x89dceb),
+                    rgb(0xfab387),
+                    rgb(0xa6e3a1),
+                    rgb(0xcba6f7),
+                    rgb(0xa6e3a1),
+                    rgb(0x7f849c),
+                    rgb(0xfab387),
+                    rgb(0x89b4fa),
+                    rgb(0xf9e2af),
+                ],
+                background: rgb(0x1e1e2e),
+            },
+        ),
+        (
+            "tokyo-night",
+            Theme {
+                tones: [
+                    rgb(0xc0caf5),
+                    rgb(0x737aa2),
+                    rgb(0x7aa2f7),
+                    rgb(0xbb9af7),
+                    rgb(0x9ece6a),
+                    rgb(0x7dcfff),
+                    rgb(0xf7768e),
+                    rgb(0x9ece6a),
+                    rgb(0xbb9af7),
+                    rgb(0x9ece6a),
+                    rgb(0x737aa2),
+                    rgb(0xff9e64),
+                    rgb(0x7aa2f7),
+                    rgb(0x2ac3de),
+                ],
+                background: rgb(0x1a1b26),
+            },
+        ),
+        (
+            "vscode-light",
+            Theme {
+                tones: [
+                    rgb(0x1f1f1f),
+                    rgb(0x6e7681),
+                    rgb(0x800000),
+                    rgb(0x0451a5),
+                    rgb(0x0451a5),
+                    rgb(0x005fb8),
+                    rgb(0x800000),
+                    rgb(0xa31515),
+                    rgb(0x0000ff),
+                    rgb(0xa31515),
+                    rgb(0x008000),
+                    rgb(0x098658),
+                    rgb(0x795e26),
+                    rgb(0x267f99),
+                ],
+                background: rgb(0xffffff),
+            },
+        ),
+        (
+            "one-light",
+            Theme {
+                tones: [
+                    rgb(0x383a42),
+                    rgb(0x696c77),
+                    rgb(0xe45649),
+                    rgb(0xa626a4),
+                    rgb(0x696c77),
+                    rgb(0x4078f2),
+                    rgb(0xe45649),
+                    rgb(0x50a14f),
+                    rgb(0xa626a4),
+                    rgb(0x50a14f),
+                    rgb(0x696c77),
+                    rgb(0x986801),
+                    rgb(0x4078f2),
+                    rgb(0xc18401),
+                ],
+                background: rgb(0xfafafa),
+            },
+        ),
+        (
+            "solarized-light",
+            Theme {
+                tones: [
+                    rgb(0x4f646b),
+                    rgb(0x6f8489),
+                    rgb(0x2075b8),
+                    rgb(0xc02a73),
+                    rgb(0x1d8279),
+                    rgb(0x2075b8),
+                    rgb(0xb8420f),
+                    rgb(0x1d8279),
+                    rgb(0x6c7c00),
+                    rgb(0x1d8279),
+                    rgb(0x6f8489),
+                    rgb(0xc02a73),
+                    rgb(0x2075b8),
+                    rgb(0x946f00),
+                ],
+                background: rgb(0xfdf6e3),
+            },
+        ),
+        (
+            "gruvbox-light",
+            Theme {
+                tones: [
+                    rgb(0x3c3836),
+                    rgb(0x7c6f64),
+                    rgb(0xb57614),
+                    rgb(0xaf3a03),
+                    rgb(0x427b58),
+                    rgb(0x076678),
+                    rgb(0xaf3a03),
+                    rgb(0x79740e),
+                    rgb(0x9d0006),
+                    rgb(0x79740e),
+                    rgb(0x7c6f64),
+                    rgb(0x8f3f71),
+                    rgb(0x427b58),
+                    rgb(0xb57614),
+                ],
+                background: rgb(0xfbf1c7),
+            },
+        ),
+        (
+            "github-light",
+            Theme {
+                tones: [
+                    rgb(0x24292f),
+                    rgb(0x6e7781),
+                    rgb(0x0550ae),
+                    rgb(0xcf222e),
+                    rgb(0x57606a),
+                    rgb(0x0969da),
+                    rgb(0x116329),
+                    rgb(0x0a3069),
+                    rgb(0xcf222e),
+                    rgb(0x0a3069),
+                    rgb(0x6e7781),
+                    rgb(0x0550ae),
+                    rgb(0x8250df),
+                    rgb(0x953800),
+                ],
+                background: rgb(0xffffff),
+            },
+        ),
+        (
+            "catppuccin-latte",
+            Theme {
+                tones: [
+                    rgb(0x4c4f69),
+                    rgb(0x6c6f85),
+                    rgb(0x1e66f5),
+                    rgb(0xd20f39),
+                    rgb(0x6c6f85),
+                    rgb(0x0378b5),
+                    rgb(0xc4520a),
+                    rgb(0x2f7d1f),
+                    rgb(0x8839ef),
+                    rgb(0x2f7d1f),
+                    rgb(0x6c6f85),
+                    rgb(0xc4520a),
+                    rgb(0x1e66f5),
+                    rgb(0xa76a0f),
+                ],
+                background: rgb(0xeff1f5),
+            },
+        ),
+    ];
+
+    /// Встроенная тема по имени.
+    pub fn named(name: &str) -> Option<Theme> {
+        let found = Self::BUILT_IN.iter().find(|(n, _)| *n == name);
+        found.map(|(_, theme)| theme.clone())
+    }
+
     /// Задаёт цвет роли. `false`: такой роли нет.
     pub fn set(&mut self, role: &str, color: Color) -> bool {
         if role == "background" {
@@ -301,6 +666,52 @@ fn to_ansi(r: u8, g: u8, b: u8) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Яркость по WCAG.
+    fn luminance(color: Color) -> f64 {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("not rgb: {color:?}");
+        };
+        let part = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn built_in_themes_are_readable() {
+        let mut names: Vec<&str> = Theme::BUILT_IN.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.len(), 18);
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 18, "names are unique");
+        // Тёмная по умолчанию берёт цвета терминала, остальные свои.
+        for (name, theme) in &Theme::BUILT_IN[1..] {
+            let background = theme.background;
+            for ((role, _), color) in TONES.iter().zip(theme.tones) {
+                let need = if *role == "text" { 4.5 } else { 3.0 };
+                let got = contrast(color, background);
+                assert!(got >= need, "{name}.{role}: {got:.2}");
+            }
+            assert!(
+                (name.contains("light") || *name == "catppuccin-latte")
+                    == (luminance(background) > 0.5),
+                "{name}: light themes have a light background"
+            );
+        }
+        assert_eq!(Theme::named("nord"), Some(Theme::BUILT_IN[8].1.clone()));
+        assert_eq!(Theme::named("нет"), None);
+    }
 
     #[test]
     fn every_tone_has_its_own_color_slot() {

@@ -2829,7 +2829,9 @@ mod tests {
         press(&mut app, "f9 down right enter");
         assert!(app.message.as_deref().unwrap().contains("by hand"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "[oops");
-        assert_eq!(app.theme, Theme::DARK, "works until the end of the session");
+        // Следующая после светлой: действует до конца сеанса.
+        let next = Theme::named("vscode-dark").unwrap();
+        assert_eq!(app.theme, next, "works until the end of the session");
     }
 
     #[test]
