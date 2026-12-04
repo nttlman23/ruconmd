@@ -1,9 +1,10 @@
-//! Подсветка кода в просмотре.
+//! Подсветка кода: блоки в просмотре и файлы исходного текста целиком.
 //!
 //! Разбор медленный, поэтому выполняется по мере показа и с ограничением времени:
 //! непоказанные строки не разбираются, недоделанные выводятся без цвета.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -61,8 +62,90 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
     syntaxes().set.find_syntax_by_token(name)
 }
 
+/// Расширения файлов исходного текста и их язык.
+const SOURCES: &[(&str, &str)] = &[
+    ("c", "c"),
+    ("h", "c"),
+    ("cpp", "cpp"),
+    ("cc", "cpp"),
+    ("cxx", "cpp"),
+    ("c++", "cpp"),
+    ("hpp", "cpp"),
+    ("hh", "cpp"),
+    ("hxx", "cpp"),
+    ("h++", "cpp"),
+    ("ipp", "cpp"),
+    ("inl", "cpp"),
+    ("py", "python"),
+    ("pyw", "python"),
+    ("pyi", "python"),
+    ("rs", "rust"),
+    ("sh", "bash"),
+    ("bash", "bash"),
+];
+
+/// Файлы настроек bash без расширения.
+const BASH_NAMES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".bash_aliases",
+    ".profile",
+    "bashrc",
+    "PKGBUILD",
+];
+
+/// Язык файла исходного текста по имени, а без расширения по строке `#!`.
+/// `None`: не исходный текст, показывается как раньше.
+pub fn language(path: &Path, first_line: impl FnOnce() -> String) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    if BASH_NAMES.contains(&name) {
+        return Some("bash");
+    }
+    if let Some(extension) = path.extension() {
+        let extension = extension.to_str()?.to_lowercase();
+        let found = SOURCES.iter().find(|(e, _)| *e == extension);
+        return found.map(|(_, lang)| *lang);
+    }
+    let line = first_line();
+    let command = line.strip_prefix("#!")?.trim();
+    // `/usr/bin/env -S bash -e` и `/bin/bash -e`: нужна программа, а не путь.
+    let mut words = command.split_whitespace();
+    let mut program = words.next()?.rsplit('/').next()?;
+    if program == "env" {
+        program = words.find(|w| !w.starts_with('-'))?;
+    }
+    match program {
+        "sh" | "bash" | "dash" | "ksh" | "zsh" => Some("bash"),
+        p if p.starts_with("python") => Some("python"),
+        _ => None,
+    }
+}
+
 /// Роли участков строки: начало участка в байтах и роль до следующего.
 type LineTones = Vec<(usize, Tone)>;
+
+/// Разбирает строку, продолжая состояние. `None`: разбор сломался.
+fn parse_line(state: &mut ParseState, stack: &mut ScopeStack, text: &str) -> Option<LineTones> {
+    let all = syntaxes();
+    let ops = state.parse_line(&format!("{text}\n"), &all.set).ok()?;
+    let mut tones = vec![(0, tone_of(stack, &all.tones))];
+    for (at, op) in ops {
+        stack.apply(&op).ok()?;
+        let tone = tone_of(stack, &all.tones);
+        match tones.last_mut() {
+            Some(last) if last.0 == at => last.1 = tone,
+            _ => tones.push((at, tone)),
+        }
+    }
+    Some(tones)
+}
+
+fn tone_at(tones: &LineTones, byte: usize) -> Tone {
+    let index = tones.partition_point(|(start, _)| *start <= byte);
+    tones.get(index.wrapping_sub(1)).map_or(Tone::Text, |t| t.1)
+}
 
 /// Чем подсвечивается блок.
 enum Engine {
@@ -108,24 +191,10 @@ impl Progress {
             }
             Some(Engine::Syntect(state, stack)) => (state, stack),
         };
-        let all = syntaxes();
-        let Ok(ops) = state.parse_line(&format!("{text}\n"), &all.set) else {
-            self.state = None;
-            return;
-        };
-        let mut tones = vec![(0, tone_of(stack, &all.tones))];
-        for (at, op) in ops {
-            if stack.apply(&op).is_err() {
-                self.state = None;
-                return;
-            }
-            let tone = tone_of(stack, &all.tones);
-            match tones.last_mut() {
-                Some(last) if last.0 == at => last.1 = tone,
-                _ => tones.push((at, tone)),
-            }
+        match parse_line(state, stack, text) {
+            Some(tones) => self.lines.push(tones),
+            None => self.state = None,
         }
-        self.lines.push(tones);
     }
 }
 
@@ -166,8 +235,102 @@ impl Highlighter {
         let Some(tones) = progress.and_then(|p| p.lines.get(line as usize)) else {
             return Tone::Text;
         };
-        let index = tones.partition_point(|(start, _)| *start <= byte);
-        tones[index.saturating_sub(1)].1
+        tone_at(tones, byte)
+    }
+}
+
+/// Через столько строк запоминается состояние разбора.
+const CHECKPOINT: usize = 16;
+
+/// Подсветка файла исходного текста в редакторе. Состояние разбора хранится
+/// для каждой 16-й строки, так что после правки разбор идёт заново с ближайшей
+/// такой строки выше, а остальное остаётся как было.
+#[derive(Default)]
+pub struct SourceColors {
+    language: Option<&'static str>,
+    /// Состояние в начале строк 0, 16, 32 и так далее.
+    checkpoints: Vec<(ParseState, ScopeStack)>,
+    /// Состояние в начале первой неразобранной строки.
+    next: Option<(ParseState, ScopeStack)>,
+    lines: Vec<LineTones>,
+    /// Разбор остановлен на этой строке: она длинная или разбор сломался.
+    stopped: Option<usize>,
+}
+
+impl SourceColors {
+    /// Задаёт язык. Другой язык начинает разбор заново.
+    pub fn set_language(&mut self, language: Option<&'static str>) {
+        if self.language == language {
+            return;
+        }
+        *self = Self {
+            language,
+            ..Self::default()
+        };
+        if let Some(syntax) = language.and_then(find_syntax) {
+            self.next = Some((ParseState::new(syntax), ScopeStack::new()));
+        }
+    }
+
+    /// Файл подсвечивается этим разбором, а не как Markdown.
+    pub fn is_active(&self) -> bool {
+        self.language.is_some()
+    }
+
+    /// Строка изменилась: разбор с неё недействителен.
+    pub fn invalidate(&mut self, line: usize) {
+        let affected = line < self.lines.len() || self.stopped.is_some_and(|s| s >= line);
+        if !affected {
+            return;
+        }
+        let point = line.min(self.lines.len()) / CHECKPOINT;
+        let Some(state) = self.checkpoints.get(point).cloned() else {
+            return;
+        };
+        self.checkpoints.truncate(point + 1);
+        self.lines.truncate(point * CHECKPOINT);
+        self.next = Some(state);
+        self.stopped = None;
+    }
+
+    /// Разбирает строки до `line` включительно. `false`: до `deadline` не успели.
+    pub fn prepare(
+        &mut self,
+        line: usize,
+        text: impl Fn(usize) -> String,
+        deadline: Instant,
+    ) -> bool {
+        while self.stopped.is_none() && self.lines.len() <= line {
+            let number = self.lines.len();
+            let Some((state, stack)) = &mut self.next else {
+                return true;
+            };
+            if Instant::now() >= deadline {
+                return false;
+            }
+            if number.is_multiple_of(CHECKPOINT) && self.checkpoints.len() == number / CHECKPOINT {
+                self.checkpoints.push((state.clone(), stack.clone()));
+            }
+            let line_text = text(number);
+            let tones = (line_text.len() <= MAX_LINE)
+                .then(|| parse_line(state, stack, &line_text))
+                .flatten();
+            match tones {
+                Some(tones) => self.lines.push(tones),
+                None => self.stopped = Some(number),
+            }
+        }
+        true
+    }
+
+    /// Роли байтов строки; неразобранная строка пустая и выводится без цвета.
+    pub fn marks(&self, line: usize, len: usize) -> Vec<crate::style::Mark> {
+        let Some(tones) = self.lines.get(line) else {
+            return Vec::new();
+        };
+        (0..len)
+            .map(|byte| crate::style::Mark::tone(tone_at(tones, byte)))
+            .collect()
     }
 }
 
@@ -191,6 +354,175 @@ mod tests {
             .iter()
             .map(|w| h.tone(0, line, text.find(w).unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn language_is_told_by_the_name_or_the_first_line() {
+        let none = || -> String { panic!("the first line is not needed") };
+        for (name, want) in [
+            ("a.c", "c"),
+            ("a.H", "c"),
+            ("a.cpp", "cpp"),
+            ("a.cc", "cpp"),
+            ("a.hpp", "cpp"),
+            ("a.py", "python"),
+            ("a.pyi", "python"),
+            ("main.rs", "rust"),
+            ("run.sh", "bash"),
+            ("x.bash", "bash"),
+            (".bashrc", "bash"),
+            ("каталог/.profile", "bash"),
+        ] {
+            assert_eq!(language(Path::new(name), none), Some(want), "{name}");
+            assert!(find_syntax(want).is_some(), "{want}");
+        }
+        for name in ["a.md", "a.txt", "a.json", "a.rs.bak"] {
+            assert_eq!(language(Path::new(name), none), None, "{name}");
+        }
+        for (line, want) in [
+            ("#!/bin/bash", Some("bash")),
+            ("#!/bin/sh -e", Some("bash")),
+            ("#! /usr/bin/env bash", Some("bash")),
+            ("#!/usr/bin/env -S python3 -u", Some("python")),
+            ("#!/usr/bin/python3.12", Some("python")),
+            ("#!/usr/bin/perl", None),
+            ("# не строка запуска", None),
+            ("", None),
+        ] {
+            let got = language(Path::new("скрипт"), || line.to_owned());
+            assert_eq!(got, want, "{line}");
+        }
+    }
+
+    fn colors(language: &str, text: &str) -> SourceColors {
+        let mut c = SourceColors::default();
+        c.set_language(Some(match language {
+            "c" => "c",
+            "cpp" => "cpp",
+            "python" => "python",
+            "rust" => "rust",
+            _ => "bash",
+        }));
+        let lines: Vec<&str> = text.lines().collect();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert!(c.prepare(lines.len() - 1, |n| lines[n].to_owned(), deadline));
+        c
+    }
+
+    fn tone_of_word(c: &SourceColors, text: &str, line: usize, word: &str) -> Tone {
+        let line_text = text.lines().nth(line).unwrap();
+        let marks = c.marks(line, line_text.len());
+        let byte = line_text.find(word).unwrap();
+        let known = [
+            Tone::Text,
+            Tone::Keyword,
+            Tone::String,
+            Tone::Comment,
+            Tone::Number,
+        ];
+        let tone = known
+            .into_iter()
+            .find(|t| marks[byte] == crate::style::Mark::tone(*t));
+        tone.expect("one of the known tones")
+    }
+
+    #[test]
+    fn source_files_are_colored_line_by_line() {
+        let cases = [
+            (
+                "c",
+                "#include <stdio.h>\nint main(void) { return 0; } // конец",
+                1,
+                ["int", "0", "конец"],
+            ),
+            (
+                "cpp",
+                "class A {};\nauto s = \"строка\"; /* итог */",
+                1,
+                ["auto", "строка", "итог"],
+            ),
+            (
+                "python",
+                "import os\nif x: print('да')  # пояснение",
+                1,
+                ["if", "да", "пояснение"],
+            ),
+            (
+                "rust",
+                "fn main() {\n    let n = 5; // число\n}",
+                1,
+                ["let", "5", "число"],
+            ),
+            (
+                "bash",
+                "#!/bin/bash\nif [ -z \"$a\" ]; then echo 'да'; fi # итог",
+                1,
+                ["if", "да", "итог"],
+            ),
+        ];
+        for (language, text, line, words) in cases {
+            let c = colors(language, text);
+            let got: Vec<Tone> = words
+                .iter()
+                .map(|w| tone_of_word(&c, text, line, w))
+                .collect();
+            let want = match language {
+                "c" | "rust" => [Tone::Keyword, Tone::Number, Tone::Comment],
+                _ => [Tone::Keyword, Tone::String, Tone::Comment],
+            };
+            assert_eq!(got, want, "{language}");
+        }
+    }
+
+    #[test]
+    fn an_edit_recolors_the_lines_below() {
+        let before = "let a = 1;\nlet b = 2;\nlet c = 3;";
+        let mut c = colors("rust", before);
+        assert_eq!(tone_of_word(&c, before, 2, "let"), Tone::Keyword);
+        // Открытый комментарий на первой строке гасит всё ниже.
+        let after = "let a = 1; /*\nlet b = 2;\nlet c = 3;";
+        c.invalidate(0);
+        let lines: Vec<&str> = after.lines().collect();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert!(c.prepare(2, |n| lines[n].to_owned(), deadline));
+        assert_eq!(tone_of_word(&c, after, 2, "let"), Tone::Comment);
+        // Разбор повторяется с ближайшей запомненной строки выше, а пока не
+        // повторён, строка выводится без цвета.
+        let long: Vec<String> = (0..40).map(|n| format!("let a{n} = {n};")).collect();
+        let mut c = SourceColors::default();
+        c.set_language(Some("rust"));
+        assert!(c.prepare(39, |n| long[n].clone(), deadline));
+        c.invalidate(20);
+        assert!(!c.marks(15, 3).is_empty() && c.marks(16, 3).is_empty());
+        assert!(c.prepare(39, |n| long[n].clone(), deadline));
+        assert!(!c.marks(39, 3).is_empty());
+        c.invalidate(100);
+        assert!(!c.marks(39, 3).is_empty(), "below the parsed lines");
+        // Другой язык начинает заново, без языка подсветки нет.
+        c.set_language(Some("python"));
+        assert!(c.marks(0, 3).is_empty() && c.is_active());
+        c.set_language(None);
+        assert!(!c.is_active());
+        assert!(c.prepare(5, |_| unreachable!(), deadline));
+    }
+
+    #[test]
+    fn source_coloring_waits_for_the_next_frame_and_stops_at_long_lines() {
+        let mut c = SourceColors::default();
+        c.set_language(Some("rust"));
+        assert!(!c.prepare(0, |_| "let a = 1;".into(), Instant::now()));
+        assert!(c.marks(0, 3).is_empty());
+        let long = format!("let a = \"{}\";", "x".repeat(MAX_LINE));
+        let lines = ["let a = 1;".to_owned(), long, "let b = 2;".to_owned()];
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert!(c.prepare(2, |n| lines[n].clone(), deadline));
+        assert!(!c.marks(0, 3).is_empty());
+        assert!(c.marks(1, 3).is_empty() && c.marks(2, 3).is_empty());
+        // Правка длинной строки снимает остановку.
+        c.invalidate(1);
+        let short = ["let a = 1;", "let a = 1;", "let b = 2;"];
+        assert!(c.prepare(2, |n| short[n].to_owned(), deadline));
+        assert!(!c.marks(2, 3).is_empty());
     }
 
     #[test]

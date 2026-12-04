@@ -62,7 +62,9 @@ pub fn is_markdown(path: &Path) -> bool {
 }
 
 fn is_text(path: &Path) -> bool {
-    is_markdown(path) || extension(path).is_some_and(|e| e == "txt")
+    is_markdown(path)
+        || extension(path).is_some_and(|e| e == "txt")
+        || crate::code::language(path, String::new).is_some()
 }
 
 #[cfg(windows)]
@@ -420,7 +422,7 @@ mod tests {
 
     fn sample() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["b.md", "A.MD", "я.txt", "run.sh", ".hidden.md", "pic.png"] {
+        for name in ["b.md", "A.MD", "я.txt", "run.bin", ".hidden.md", "pic.png"] {
             fs::write(dir.path().join(name), "").unwrap();
         }
         fs::create_dir_all(dir.path().join("Заметки/старые")).unwrap();
@@ -453,6 +455,11 @@ mod tests {
         let mut t = tree(&dir);
         assert_eq!(names(&t), ["..", "Заметки", "A.MD", "b.md", "я.txt"]);
         assert_eq!(chosen(&t), "Заметки");
+        // Исходный текст тоже показывается.
+        for name in ["main.rs", "x.PY", "a.c", "b.hpp", "run.sh", ".bashrc"] {
+            assert!(is_text(Path::new(name)), "{name}");
+        }
+        assert!(!is_text(Path::new("run.bin")));
         t.set_all(true);
         assert_eq!(
             names(&t),
@@ -464,7 +471,7 @@ mod tests {
                 "A.MD",
                 "b.md",
                 "pic.png",
-                "run.sh",
+                "run.bin",
                 "я.txt"
             ]
         );

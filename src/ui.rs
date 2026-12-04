@@ -299,7 +299,11 @@ fn draw_text(frame: &mut Frame, app: &mut App, area: TextArea, gutter: u16) {
     while y < bottom && line < app.buffer.line_count() {
         let laid = view.lay_out(&app.buffer, line);
         let start = app.buffer.line_start(line);
-        let marks = mdline::marks(app.states.at(&app.buffer, line), &laid.text);
+        let marks = if app.colors.is_active() {
+            app.colors.marks(line, laid.text.len())
+        } else {
+            mdline::marks(app.states.at(&app.buffer, line), &laid.text)
+        };
         let hits: Vec<_> = match &app.search {
             Some(search) if laid.text.len() <= MATCH_MAX_LINE => {
                 search.matches(&laid.text).collect()
@@ -945,6 +949,49 @@ mod tests {
         assert_eq!(buffer[(2, 1)].fg, Color::Cyan);
         assert_eq!(buffer[(2, 2)].fg, Color::Reset);
         assert_eq!(buffer[(9, 2)].fg, Color::Green);
+    }
+
+    #[test]
+    fn source_files_are_highlighted_by_language() {
+        let text = "#!/usr/bin/env python3\n# заметка\ndef f():\n    return 'да'\n";
+        for name in ["x.py", "скрипт"] {
+            let mut app = app(text);
+            app.path = Some(name.into());
+            app.pane.reset(app.path.clone());
+            let color = |app: &mut App, word: &str| {
+                let mut t = terminal(app, 40, 8);
+                // Пока подсветка не успела, программа перерисовывает сама.
+                for _ in 0..1000 {
+                    if !app.is_busy() {
+                        break;
+                    }
+                    t.draw(|f| draw(f, app)).unwrap();
+                }
+                assert!(!app.is_busy());
+                let buffer = t.backend().buffer();
+                for y in 0..8 {
+                    let row: Vec<&str> = (0..40).map(|x| buffer[(x, y)].symbol()).collect();
+                    let line = row.concat();
+                    if let Some(at) = line.find(word) {
+                        let x = line[..at].chars().count() as u16;
+                        return buffer[(x, y)].fg;
+                    }
+                }
+                panic!("{word} is not on the screen");
+            };
+            // Комментарий Python, а не заголовок Markdown.
+            assert_eq!(color(&mut app, "заметка"), Color::DarkGray, "{name}");
+            assert_eq!(color(&mut app, "def"), Color::Magenta, "{name}");
+            assert_eq!(color(&mut app, "да"), Color::Green, "{name}");
+            press(&mut app, "f5");
+            assert_eq!(color(&mut app, "заметка"), Color::DarkGray, "{name}");
+            assert_eq!(color(&mut app, "return"), Color::Magenta, "{name}");
+        }
+        // Markdown и обычный текст подсвечиваются по-прежнему.
+        let mut app = app("# Глава\n");
+        app.path = Some("a.txt".into());
+        let t = terminal(&mut app, 40, 5);
+        assert_eq!(t.backend().buffer()[(2, 1)].fg, Color::Cyan);
     }
 
     #[test]

@@ -16,10 +16,10 @@ impl App {
         let column = self
             .buffer
             .slice(start..cursor.min(self.buffer.line_end(line)));
-        if let Some(changed) = self.buffer.take_changed_line() {
-            self.states.invalidate(changed);
-        }
-        let in_code = self.states.at(&self.buffer, line) != State::Normal;
+        self.take_changes();
+        // В исходном тексте Enter только сохраняет отступ.
+        let in_code =
+            self.language().is_some() || self.states.at(&self.buffer, line) != State::Normal;
         match typing::enter(&text, column.len(), in_code) {
             Enter::Continue(lead) => self.buffer.type_text(&format!("\n{lead}")),
             Enter::Finish(keep) => {

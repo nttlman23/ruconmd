@@ -18,6 +18,7 @@ use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEven
 use crate::app::browse::Browser;
 use crate::buffer::{Buffer, Eol};
 use crate::clipboard::Clipboard;
+use crate::code::{self, SourceColors};
 use crate::command::{Command, Mode};
 use crate::config::{Config, Warning};
 use crate::dialog::{Action, Ask, Dialog, Field, Location, Menu, Outcome, SaveJob, Then};
@@ -74,6 +75,10 @@ pub struct App {
     pub pane: Pane,
     /// Состояния строк для подсветки разметки.
     pub states: States,
+    /// Подсветка файла исходного текста вместо разметки.
+    pub colors: SourceColors,
+    /// Видимые строки исходного текста ещё не подсвечены.
+    colors_unfinished: bool,
     pub mode: Mode,
     pub lang: Lang,
     pub theme: Theme,
@@ -215,6 +220,8 @@ impl App {
             view: Viewport::new(config.editor),
             pane: Pane::default(),
             states: States::default(),
+            colors: SourceColors::default(),
+            colors_unfinished: false,
             mode: options.mode,
             lang,
             theme: config.theme,
@@ -338,15 +345,33 @@ impl App {
     pub fn prepare(&mut self, area: TextArea) {
         self.area = area;
         let (width, height) = (area.width as usize, area.height as usize);
-        if let Some(line) = self.buffer.take_changed_line() {
-            self.states.invalidate(line);
-        }
+        self.take_changes();
         self.view.resize(&self.buffer, width, height);
         if self.follow && self.mode == Mode::Edit {
             self.view.reveal(&self.buffer, self.buffer.cursor());
         } else {
             self.view.clamp(&self.buffer);
         }
+        self.colors.set_language(self.language());
+        // Строк на экране не больше, чем его высота.
+        let last = (self.view.top.line + height).min(self.buffer.line_count().saturating_sub(1));
+        let buffer = &self.buffer;
+        let deadline = Instant::now() + HIGHLIGHT_BUDGET;
+        self.colors_unfinished = !self.colors.prepare(last, |n| buffer.line(n), deadline);
+    }
+
+    /// Учитывает правку текста в подсветке.
+    pub(crate) fn take_changes(&mut self) {
+        if let Some(line) = self.buffer.take_changed_line() {
+            self.states.invalidate(line);
+            self.colors.invalidate(line);
+        }
+    }
+
+    /// Язык файла исходного текста, если это он.
+    pub fn language(&self) -> Option<&'static str> {
+        let path = self.path.as_deref()?;
+        code::language(path, || first_line(&self.buffer))
     }
 
     /// Вызывается перед отрисовкой просмотра.
@@ -406,7 +431,10 @@ impl App {
 
     /// Нужна отрисовка, даже если пользователь ничего не нажимает.
     pub fn is_busy(&self) -> bool {
-        self.mode == Mode::View && self.pane.is_busy()
+        match self.mode {
+            Mode::View => self.pane.is_busy(),
+            Mode::Edit => self.colors_unfinished,
+        }
     }
 
     // --- Ввод ---
@@ -1093,6 +1121,12 @@ impl App {
     }
 }
 
+/// Начало первой строки: в нём ищется `#!`.
+pub(crate) fn first_line(buffer: &Buffer) -> String {
+    let head = buffer.line_heads(0, 256).next();
+    head.map(|h| h.into_owned()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1579,6 +1613,33 @@ mod tests {
             continued: false,
         });
         assert_eq!(app.buffer.text(), "- a\n- b\n");
+    }
+
+    #[test]
+    fn enter_in_source_code_only_keeps_the_indent() {
+        let mut app = with_text("");
+        app.path = Some("a.py".into());
+        type_in(&mut app, "def f():\n    - x\n");
+        assert_eq!(app.buffer.text(), "def f():\n    - x\n    ");
+        // Правка видна подсветке сразу, строки выше не меняются.
+        for _ in 0..1000 {
+            draw(&mut app);
+            if !app.is_busy() {
+                break;
+            }
+        }
+        assert!(app.colors.is_active() && !app.is_busy());
+        let first = app.colors.marks(0, 3);
+        assert_ne!(first, Vec::new());
+        type_in(&mut app, "'да'");
+        draw(&mut app);
+        assert_eq!(app.colors.marks(0, 3), first);
+        let line = app.buffer.line(2);
+        let marks = app.colors.marks(2, line.len());
+        assert_eq!(
+            marks[line.find('д').unwrap()],
+            crate::style::Mark::tone(crate::style::Tone::String)
+        );
     }
 
     #[test]
